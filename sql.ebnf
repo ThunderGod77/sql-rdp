@@ -1,0 +1,101 @@
+query = "SELECT"
+        select_list ,
+        [ from_clause ] ,
+        [ where_clause ] ,
+        [ group_by_clause ] ,
+        [ having_clause ] ,
+        [ order_by_clause ] ,
+        [ limit_clause ] ,
+        [ offset_clause ] ;
+
+select_list = "*" | select_item , { "," , select_item } ;
+
+select_item =  expression , [ [ "AS" ] , identifier ] ;
+
+from_clause = "FROM" , from_item;
+
+from_item = table_reference , { join_clause } ;
+
+table_reference = table_identifier
+                | "(" , query , ")" , [ [ "AS" ] , identifier ] ;
+
+table_identifier = [ schema_name , "." ] , identifier , [ [ "AS" ] , identifier ] ;
+
+schema_name = identifier ;
+
+join_clause = join_type , "JOIN" , table_reference , [ join_condition ] ;
+
+join_type = [ "INNER" ]
+          | "LEFT"
+          | "RIGHT"
+          | "OUTER"
+          | "CROSS" ;
+
+join_condition = "ON" , expression ;
+
+where_clause = "WHERE" , expression ;
+
+group_by_clause = "GROUP" , "BY" , expression_list ;
+
+having_clause = "HAVING" , expression ;
+
+order_by_clause = "ORDER" , "BY" , sort_item , { "," , sort_item } ;
+
+sort_item = expression , [ "ASC" | "DESC"];
+
+limit_clause = "LIMIT" , ( integer ) ;
+
+offset_clause = "OFFSET" , integer;
+
+expression = or_expr ;
+
+or_expr = and_expr , { "OR" , and_expr } ;
+
+and_expr = not_expr , { "AND" , not_expr } ;
+
+not_expr = [ "NOT" ] , is_expr ;
+
+is_expr = comparison , [ is_suffix ] ;
+
+is_suffix = "IS" , [ "NOT" ] , ( "NULL" | "TRUE" | "FALSE");
+
+comparison = in_like , [ comp_op , in_like ] ;
+
+comp_op = "<" | ">" | "=" | "<=" | ">=" | "!=" ;
+
+in_like = add_expr , [ in_suffix | like_suffix ] ;
+
+in_suffix = [ "NOT" ] , "IN" , "(" , ( expression_list | query ) , ")" ;
+
+expression_list = expression , { "," , expression } ;
+
+like_suffix = [ "NOT" ] , ( "LIKE" | "ILIKE" ) , add_expr;
+
+add_expr = mult_expr , { ( "+" | "-" ) , mult_expr } ;
+
+mult_expr = exp_expr , { ( "*" | "/" | "%" ) , exp_expr } ;
+
+exp_expr = unary_expr , "^" , exp_expr
+         | unary_expr ;
+
+unary_expr = ( "+" | "-" ) , unary_expr
+           | field_expr;
+
+
+atom = literal
+     | aggregate_expr
+     | field_expr
+     | "(" , query , ")"
+     | "(" , expression , ")" ;
+
+field_expr = identifier , { "." , identifier } ;
+
+
+literal = integer | number | string | "TRUE" | "FALSE" | "NULL" ;
+
+
+aggregate_expr = aggregate_name , "(" expression ")" ;
+
+aggregate_name = "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" ;
+
+(* identifier, integer, number, string are tokens from lexer *)

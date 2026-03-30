@@ -143,6 +143,8 @@ fn get_keyword(input: &str) -> Option<TokenKind> {
         Some(TokenKind::On)
     } else if input.eq_ignore_ascii_case("where") {
         Some(TokenKind::Where)
+    } else if input.eq_ignore_ascii_case("having") {
+        Some(TokenKind::Having)
     } else if input.eq_ignore_ascii_case("order") {
         Some(TokenKind::Order)
     } else if input.eq_ignore_ascii_case("by") {

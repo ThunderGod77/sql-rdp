@@ -73,7 +73,7 @@ like_suffix = [ "NOT" ] , ( "LIKE" | "ILIKE" ) , add_expr;
 
 add_expr = mult_expr , { ( "+" | "-" ) , mult_expr } ;
 
-mult_expr = exp_expr , { ( "*" | "/" | "%" ) , exp_expr } ;
+mult_expr = exp_expr , {iation ( "*" | "/" | "%" ) , exp_expr } ;
 
 exp_expr = unary_expr , "^" , exp_expr
          | unary_expr ;

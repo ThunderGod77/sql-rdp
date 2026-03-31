@@ -1,6 +1,7 @@
 use sql_rdp::{
     AggFunction, Atom, BinaryComparisonOperator, BinaryOperator, ColumnList, Expression,
-    FromClause, JoinClause, JoinType, Query, SelectItem, SortDirection, SortItem, Table, parse,
+    FromClause, InVal, JoinClause, JoinType, Query, SelectItem, SortDirection, SortItem, Table,
+    parse,
 };
 
 use pretty_assertions::assert_eq;
@@ -193,6 +194,70 @@ fn test_select_with_agg() {
                 })),
                 Box::new(Expression::Atom(Atom::Int(1)))
             )),
+            order_by: vec![],
+            limit: None,
+            offset: None
+        }
+    );
+}
+
+#[test]
+fn test_select_with_subquery() {
+    let ast = parse("SELECT id from table where id not in (select id from b)").unwrap();
+
+    assert_eq!(
+        ast,
+        Query {
+            projection: ColumnList::List(vec![SelectItem {
+                expression: Expression::Atom(Atom::FieldExpr {
+                    schema_name: None,
+                    table_name: None,
+                    col_name: "id".to_string()
+                }),
+                alias: None
+            },]),
+            tables: Some(FromClause {
+                primary_table: Table::TableName {
+                    schema_name: None,
+                    table_name: "table".to_string(),
+                    alias: None
+                },
+                joins: vec![]
+            }),
+            condition: Some(Expression::InOp {
+                negated: true,
+                expr: Box::new(Expression::Atom(Atom::FieldExpr {
+                    schema_name: None,
+                    table_name: None,
+                    col_name: "id".to_string()
+                })),
+                in_val: InVal::Query(Box::new(Query {
+                    projection: ColumnList::List(vec![SelectItem {
+                        expression: Expression::Atom(Atom::FieldExpr {
+                            schema_name: None,
+                            table_name: None,
+                            col_name: "id".to_string()
+                        }),
+                        alias: None
+                    },]),
+                    tables: Some(FromClause {
+                        primary_table: Table::TableName {
+                            schema_name: None,
+                            table_name: "b".to_string(),
+                            alias: None
+                        },
+                        joins: vec![]
+                    }),
+                    condition: None,
+                    group_by: vec![],
+                    having: None,
+                    order_by: vec![],
+                    limit: None,
+                    offset: None
+                }))
+            }),
+            group_by: vec![],
+            having: None,
             order_by: vec![],
             limit: None,
             offset: None

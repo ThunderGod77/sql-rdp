@@ -437,8 +437,6 @@ impl Parser {
         let limit = self.parse_limit_clause()?;
         let offset = self.parse_offset_clause()?;
 
-        println!("{:#?}", self.current_token());
-        self.next_token();
         Ok(Query {
             projection,
             tables,

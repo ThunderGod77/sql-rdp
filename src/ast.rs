@@ -64,9 +64,9 @@ pub struct Query {
     pub projection: ColumnList,
     pub tables: Option<FromClause>,
     pub condition: Option<Expression>,
-    pub group_by: Option<Vec<Expression>>,
+    pub group_by: Vec<Expression>,
     pub having: Option<Expression>,
-    pub order_by: Option<Vec<SortItem>>,
+    pub order_by: Vec<SortItem>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
 }

@@ -2,8 +2,8 @@ use crate::{
     ast::{
         self, AggFunction, Atom, BinaryArithmeticOperator, BinaryComparisonOperator,
         BinaryLogicalOperator, BinaryOperator, BuiltInVal, ColumnList, Expression, FromClause,
-        InVal, JoinClause, Query, SelectItem, Table, UnaryArithmeticOperator, UnaryLogicalOperator,
-        UnaryOperator,
+        InVal, JoinClause, JoinType, Query, SelectItem, SortDirection, SortItem, Table,
+        UnaryArithmeticOperator, UnaryLogicalOperator, UnaryOperator,
     },
     lexer::{Token, TokenKind},
 };
@@ -18,7 +18,7 @@ pub enum ParserError {
     EndOfInput { token_name: String },
 
     #[error("missing alias name at position {position}")]
-    MissinAliasName { position: usize },
+    MissingAliasName { position: usize },
 }
 
 pub type ParserResult<T> = Result<T, ParserError>;
@@ -31,29 +31,23 @@ pub struct Parser {
 // responsible for parsing projection
 // all column, expression to be queried
 impl Parser {
-    fn parse_col_name(&mut self) -> ParserResult<ast::SelectItem> {
+    fn parse_col_name(&mut self) -> ParserResult<SelectItem> {
         let expr = self.parse_expression()?;
+
+        if let Ok(alias) = self.extract_identifier() {
+            return Ok(SelectItem {
+                expression: expr,
+                alias: Some(alias),
+            });
+        }
+
         if self.is_token(TokenKind::As) {
             self.next_token();
-
-            let current_token = self
-                .current_token()
-                .ok_or(ParserError::MissinAliasName {
-                    position: self.current_pos,
-                })?
-                .clone();
-            if let TokenKind::Identifier(val) = current_token.kind {
-                self.next_token();
-                return Ok(SelectItem {
-                    expression: expr,
-                    alias: Some(val),
-                });
-            } else {
-                return Err(ParserError::UnexpectedToken {
-                    token_name: "col alias".to_string(),
-                    position: current_token.start,
-                });
-            }
+            let alias = self.extract_identifier()?;
+            return Ok(SelectItem {
+                expression: expr,
+                alias: Some(alias),
+            });
         }
 
         Ok(SelectItem {
@@ -62,7 +56,7 @@ impl Parser {
         })
     }
 
-    fn parse_projection(&mut self) -> ParserResult<ast::ColumnList> {
+    fn parse_projection(&mut self) -> ParserResult<ColumnList> {
         self.expect_token(TokenKind::Select, "select")?;
 
         if self.is_token(TokenKind::Asterisk) {
@@ -83,29 +77,29 @@ impl Parser {
 
 // used to parse table expression
 impl Parser {
-    fn get_join_type(&mut self) -> Option<ast::JoinType> {
+    fn get_join_type(&mut self) -> Option<JoinType> {
         let join_type = match self.current_token().map(|t| &t.kind) {
             Some(TokenKind::Inner) => {
                 self.next_token();
-                ast::JoinType::Inner
+                JoinType::Inner
             }
             Some(TokenKind::Left) => {
                 self.next_token();
-                ast::JoinType::Left
+                JoinType::Left
             }
             Some(TokenKind::Right) => {
                 self.next_token();
-                ast::JoinType::Right
+                JoinType::Right
             }
             Some(TokenKind::Outer) => {
                 self.next_token();
-                ast::JoinType::Outer
+                JoinType::Outer
             }
             Some(TokenKind::Cross) => {
                 self.next_token();
-                ast::JoinType::Cross
+                JoinType::Cross
             }
-            _ => ast::JoinType::Inner, // Default to INNER
+            _ => JoinType::Inner, // Default to INNER
         };
 
         if self.is_token(TokenKind::Join) {
@@ -128,11 +122,11 @@ impl Parser {
         Ok((Some(ident), ident_2))
     }
 
-    fn parse_table_identifier(&mut self) -> ParserResult<ast::Table> {
+    fn parse_table_identifier(&mut self) -> ParserResult<Table> {
         let (schema, table) = self.parse_table_name()?;
 
         if let Ok(alias) = self.extract_identifier() {
-            return Ok(ast::Table::TableName {
+            return Ok(Table::TableName {
                 schema_name: schema,
                 table_name: table,
                 alias: Some(alias),
@@ -143,27 +137,27 @@ impl Parser {
             self.next_token();
 
             let ident = self.extract_identifier()?;
-            return Ok(ast::Table::TableName {
+            return Ok(Table::TableName {
                 schema_name: schema,
                 table_name: table,
                 alias: Some(ident),
             });
         }
 
-        Ok(ast::Table::TableName {
+        Ok(Table::TableName {
             schema_name: schema,
             table_name: table,
             alias: None,
         })
     }
 
-    fn parse_query_identifier(&mut self) -> ParserResult<ast::Table> {
+    fn parse_query_identifier(&mut self) -> ParserResult<Table> {
         self.expect_token(TokenKind::LeftParen, "left paren")?;
         let query = self.parse_query()?;
         self.expect_token(TokenKind::RightParen, "right paren")?;
 
         if !self.is_token(TokenKind::As) {
-            return Ok(ast::Table::SubQuery {
+            return Ok(Table::SubQuery {
                 query: Box::new(query),
                 alias: None,
             });
@@ -173,13 +167,13 @@ impl Parser {
         self.next_token();
 
         let ident = self.extract_identifier()?;
-        Ok(ast::Table::SubQuery {
+        Ok(Table::SubQuery {
             query: Box::new(query),
             alias: Some(ident),
         })
     }
 
-    fn parse_table_ref(&mut self) -> ParserResult<ast::Table> {
+    fn parse_table_ref(&mut self) -> ParserResult<Table> {
         if let Some(t) = self.current_token() {
             if t.kind == TokenKind::LeftParen {
                 return self.parse_query_identifier();
@@ -192,7 +186,7 @@ impl Parser {
         })
     }
 
-    fn parse_table(&mut self) -> ParserResult<Option<ast::FromClause>> {
+    fn parse_table(&mut self) -> ParserResult<Option<FromClause>> {
         if !self.is_token(TokenKind::From) {
             return Ok(None);
         }
@@ -229,7 +223,7 @@ impl Parser {
 }
 
 impl Parser {
-    fn parse_where_clause(&mut self) -> ParserResult<Option<ast::Expression>> {
+    fn parse_where_clause(&mut self) -> ParserResult<Option<Expression>> {
         if !self.is_token(TokenKind::Where) {
             return Ok(None);
         }
@@ -239,7 +233,7 @@ impl Parser {
         Ok(Some(expr))
     }
 
-    fn parse_group_clause(&mut self) -> ParserResult<Vec<ast::Expression>> {
+    fn parse_group_by_clause(&mut self) -> ParserResult<Vec<Expression>> {
         if !self.is_token(TokenKind::Group) {
             return Ok(vec![]);
         }
@@ -257,7 +251,7 @@ impl Parser {
         Ok(expr_list)
     }
 
-    fn parse_having_clause(&mut self) -> ParserResult<Option<ast::Expression>> {
+    fn parse_having_clause(&mut self) -> ParserResult<Option<Expression>> {
         if !self.is_token(TokenKind::Having) {
             return Ok(None);
         }
@@ -267,26 +261,26 @@ impl Parser {
         Ok(Some(expr))
     }
 
-    fn parse_sort_item(&mut self) -> ParserResult<ast::SortItem> {
+    fn parse_sort_item(&mut self) -> ParserResult<SortItem> {
         let expr = self.parse_expression()?;
 
         if self.is_token(TokenKind::Desc) {
             self.next_token();
-            return Ok(ast::SortItem {
+            return Ok(SortItem {
                 expr,
-                direction: ast::SortDirection::Descending,
+                direction: SortDirection::Descending,
             });
         }
         if self.is_token(TokenKind::Asc) {
             self.next_token();
         }
-        Ok(ast::SortItem {
+        Ok(SortItem {
             expr,
-            direction: ast::SortDirection::Ascending,
+            direction: SortDirection::Ascending,
         })
     }
 
-    fn parse_order_clause(&mut self) -> ParserResult<Vec<ast::SortItem>> {
+    fn parse_order_clause(&mut self) -> ParserResult<Vec<SortItem>> {
         if !self.is_token(TokenKind::Order) {
             return Ok(vec![]);
         }
@@ -348,15 +342,11 @@ impl Parser {
 }
 
 impl Parser {
-    fn new(tokens: Vec<Token>) -> Self {
+    pub fn new(tokens: Vec<Token>) -> Self {
         Parser {
             tokens,
             current_pos: 0,
         }
-    }
-
-    fn advance(&mut self) {
-        self.current_pos += 1
     }
 
     fn next_token(&mut self) -> Option<&Token> {
@@ -369,10 +359,6 @@ impl Parser {
         self.tokens.get(self.current_pos)
     }
 
-    fn peek(&self) -> Option<&Token> {
-        self.tokens.get(self.current_pos + 1)
-    }
-
     fn is_select_query(&self) -> bool {
         self.current_token()
             .is_some_and(|t| t.kind == TokenKind::Select)
@@ -381,27 +367,6 @@ impl Parser {
     fn expect_token(&mut self, expected_kind: TokenKind, expected_name: &str) -> ParserResult<()> {
         if let Some(t) = self.current_token() {
             if expected_kind == t.kind {
-                self.current_pos += 1;
-                return Ok(());
-            }
-            return Err(ParserError::UnexpectedToken {
-                token_name: expected_name.to_string(),
-                position: t.start,
-            });
-        }
-
-        Err(ParserError::EndOfInput {
-            token_name: expected_name.to_string(),
-        })
-    }
-
-    fn expect_token_multi(
-        &mut self,
-        expected_kind: Vec<TokenKind>,
-        expected_name: &str,
-    ) -> ParserResult<()> {
-        if let Some(t) = self.current_token() {
-            if expected_kind.contains(&t.kind) {
                 self.current_pos += 1;
                 return Ok(());
             }
@@ -428,7 +393,7 @@ impl Parser {
         }
     }
 
-    fn is_token_multi(&self, expected_kind: Vec<TokenKind>) -> bool {
+    fn is_token_multi(&self, expected_kind: &[TokenKind]) -> bool {
         if let Some(t) = self.current_token() {
             if t.kind == TokenKind::Eof {
                 false
@@ -440,12 +405,12 @@ impl Parser {
         }
     }
 
-    fn parse_built_in_value(&mut self) -> ParserResult<ast::BuiltInVal> {
+    fn parse_built_in_value(&mut self) -> ParserResult<BuiltInVal> {
         if let Some(t) = self.current_token() {
             let expr = match t.kind {
-                TokenKind::True => ast::BuiltInVal::True,
-                TokenKind::False => ast::BuiltInVal::False,
-                TokenKind::Null => ast::BuiltInVal::Null,
+                TokenKind::True => BuiltInVal::True,
+                TokenKind::False => BuiltInVal::False,
+                TokenKind::Null => BuiltInVal::Null,
 
                 _ => {
                     return Err(ParserError::UnexpectedToken {
@@ -462,32 +427,40 @@ impl Parser {
         })
     }
 
-    fn parse_query(&mut self) -> ParserResult<ast::Query> {
-        self.next_token();
+    pub fn parse_query(&mut self) -> ParserResult<Query> {
+        let projection = self.parse_projection()?;
+        let tables = self.parse_table()?;
+        let condition = self.parse_where_clause()?;
+        let group_by = self.parse_group_by_clause()?;
+        let having = self.parse_having_clause()?;
+        let order_by = self.parse_order_clause()?;
+        let limit = self.parse_limit_clause()?;
+        let offset = self.parse_offset_clause()?;
+
         println!("{:#?}", self.current_token());
         self.next_token();
         Ok(Query {
-            projection: ColumnList::List(vec![]),
-            tables: None,
-            condition: None,
-            group_by: None,
-            having: None,
-            order_by: None,
-            limit: None,
-            offset: None,
+            projection,
+            tables,
+            condition,
+            group_by,
+            having,
+            order_by,
+            limit,
+            offset,
         })
     }
 
-    fn parse_expression(&mut self) -> ParserResult<ast::Expression> {
+    fn parse_expression(&mut self) -> ParserResult<Expression> {
         self.parse_or_expression()
     }
 
-    fn parse_or_expression(&mut self) -> ParserResult<ast::Expression> {
+    fn parse_or_expression(&mut self) -> ParserResult<Expression> {
         let mut left = self.parse_and_expression()?;
         while self.is_token(TokenKind::Or) {
             self.next_token();
             let right = self.parse_and_expression()?;
-            left = ast::Expression::BinaryOp(
+            left = Expression::BinaryOp(
                 BinaryOperator::Logic(BinaryLogicalOperator::Or),
                 Box::new(left),
                 Box::new(right),
@@ -496,12 +469,12 @@ impl Parser {
         Ok(left)
     }
 
-    fn parse_and_expression(&mut self) -> ParserResult<ast::Expression> {
+    fn parse_and_expression(&mut self) -> ParserResult<Expression> {
         let mut left = self.parse_not_expression()?;
         while self.is_token(TokenKind::And) {
             self.next_token();
             let right = self.parse_not_expression()?;
-            left = ast::Expression::BinaryOp(
+            left = Expression::BinaryOp(
                 BinaryOperator::Logic(BinaryLogicalOperator::And),
                 Box::new(left),
                 Box::new(right),
@@ -510,7 +483,7 @@ impl Parser {
         Ok(left)
     }
 
-    fn parse_not_expression(&mut self) -> ParserResult<ast::Expression> {
+    fn parse_not_expression(&mut self) -> ParserResult<Expression> {
         if self.is_token(TokenKind::Not) {
             self.next_token();
             let right_expr = self.parse_is_expression()?;
@@ -522,7 +495,7 @@ impl Parser {
         self.parse_is_expression()
     }
 
-    fn parse_is_expression(&mut self) -> ParserResult<ast::Expression> {
+    fn parse_is_expression(&mut self) -> ParserResult<Expression> {
         let left_expr = self.parse_comparision_expression()?;
         if !self.is_token(TokenKind::Is) {
             return Ok(left_expr);
@@ -536,13 +509,13 @@ impl Parser {
         }
         let is_val = self.parse_built_in_value()?;
 
-        Ok(ast::Expression::IsOp {
+        Ok(Expression::IsOp {
             negated,
             expr: Box::new(left_expr),
             is_val,
         })
     }
-    fn parse_comparision_op(&mut self) -> Option<ast::BinaryComparisonOperator> {
+    fn parse_comparision_op(&mut self) -> Option<BinaryComparisonOperator> {
         if let Some(t) = self.current_token() {
             let expr = match t.kind {
                 TokenKind::Equal => BinaryComparisonOperator::Equal,
@@ -557,11 +530,11 @@ impl Parser {
             };
             self.next_token();
             return Some(expr);
-        };
+        }
         None
     }
 
-    fn parse_comparision_expression(&mut self) -> ParserResult<ast::Expression> {
+    fn parse_comparision_expression(&mut self) -> ParserResult<Expression> {
         let left_expr = self.parse_in_like_expression()?;
         if let Some(op) = self.parse_comparision_op() {
             let right_expr = self.parse_in_like_expression()?;
@@ -574,7 +547,7 @@ impl Parser {
         Ok(left_expr)
     }
 
-    fn parse_in_like_expression(&mut self) -> ParserResult<ast::Expression> {
+    fn parse_in_like_expression(&mut self) -> ParserResult<Expression> {
         let left_expr = self.parse_add_expr()?;
         let mut negated = false;
         if self.is_token(TokenKind::Not) {
@@ -641,11 +614,10 @@ impl Parser {
         Ok(left_expr)
     }
 
-    fn parse_add_expr(&mut self) -> ParserResult<ast::Expression> {
+    fn parse_add_expr(&mut self) -> ParserResult<Expression> {
         let mut left = self.parse_multi_expr()?;
-        println!("{:#?}", left);
 
-        while self.is_token_multi(vec![TokenKind::Plus, TokenKind::Minus]) {
+        while self.is_token_multi(&[TokenKind::Plus, TokenKind::Minus]) {
             let op = if self.is_token(TokenKind::Plus) {
                 BinaryArithmeticOperator::Addition
             } else {
@@ -655,7 +627,7 @@ impl Parser {
 
             let right = self.parse_multi_expr()?;
 
-            left = ast::Expression::BinaryOp(
+            left = Expression::BinaryOp(
                 BinaryOperator::Arithmetic(op),
                 Box::new(left),
                 Box::new(right),
@@ -664,10 +636,10 @@ impl Parser {
         Ok(left)
     }
 
-    fn parse_multi_expr(&mut self) -> ParserResult<ast::Expression> {
+    fn parse_multi_expr(&mut self) -> ParserResult<Expression> {
         let mut left = self.parse_exponent_expr()?;
 
-        while self.is_token_multi(vec![TokenKind::Slash, TokenKind::Asterisk, TokenKind::Mod]) {
+        while self.is_token_multi(&[TokenKind::Slash, TokenKind::Asterisk, TokenKind::Mod]) {
             let op = if self.is_token(TokenKind::Asterisk) {
                 BinaryArithmeticOperator::Multiplication
             } else if self.is_token(TokenKind::Slash) {
@@ -679,7 +651,7 @@ impl Parser {
 
             let right = self.parse_exponent_expr()?;
 
-            left = ast::Expression::BinaryOp(
+            left = Expression::BinaryOp(
                 BinaryOperator::Arithmetic(op),
                 Box::new(left),
                 Box::new(right),
@@ -688,7 +660,7 @@ impl Parser {
         Ok(left)
     }
 
-    fn parse_exponent_expr(&mut self) -> ParserResult<ast::Expression> {
+    fn parse_exponent_expr(&mut self) -> ParserResult<Expression> {
         let left_expr = self.parse_unary_expr()?;
 
         if self.is_token(TokenKind::Exponent) {
@@ -703,8 +675,8 @@ impl Parser {
         Ok(left_expr)
     }
 
-    fn parse_unary_expr(&mut self) -> ParserResult<ast::Expression> {
-        if self.is_token_multi(vec![TokenKind::Plus, TokenKind::Minus]) {
+    fn parse_unary_expr(&mut self) -> ParserResult<Expression> {
+        if self.is_token_multi(&[TokenKind::Plus, TokenKind::Minus]) {
             let op = if self.is_token(TokenKind::Plus) {
                 UnaryArithmeticOperator::Positive
             } else {
@@ -722,7 +694,7 @@ impl Parser {
         self.parse_atom()
     }
 
-    fn parse_atom(&mut self) -> ParserResult<ast::Expression> {
+    fn parse_atom(&mut self) -> ParserResult<Expression> {
         let current_token = self
             .current_token()
             .ok_or(ParserError::EndOfInput {
@@ -814,11 +786,7 @@ impl Parser {
             })?
             .clone();
         match &token.kind {
-            TokenKind::Identifier(val) => {
-                self.next_token();
-                Ok(val.clone())
-            }
-            TokenKind::QuotedIdentifier(val) => {
+            TokenKind::Identifier(val) | TokenKind::QuotedIdentifier(val) => {
                 self.next_token();
                 Ok(val.clone())
             }
@@ -829,7 +797,7 @@ impl Parser {
         }
     }
 
-    fn parse_field_expr(&mut self) -> ParserResult<ast::Atom> {
+    fn parse_field_expr(&mut self) -> ParserResult<Atom> {
         let ident = self.extract_identifier()?;
 
         if !self.is_token(TokenKind::Period) {
@@ -862,25 +830,17 @@ impl Parser {
             col_name: ident_3,
         })
     }
-
-    // fn parse_join_type(&mut self, expected_kind: TokenKind) -> ParserResult<()> {
-    //     self.expect_token(vec![]TokenKind::From)?;
-    //
-    //     Err(ParserError::EndOfInput {
-    //         token_name: expected_kind,
-    //     })
-    // }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        ast::{JoinType, SortItem},
+        ast::{ColumnList, JoinType, SortItem},
         lexer,
     };
 
-    fn parse_projection(query: &str) -> ParserResult<ast::ColumnList> {
+    fn parse_projection(query: &str) -> ParserResult<ColumnList> {
         let tokens = lexer::lex(query).unwrap();
         let mut parser = Parser::new(tokens);
         parser.parse_projection()
@@ -944,7 +904,7 @@ mod tests {
         );
     }
 
-    fn parse_expression(query: &str) -> ParserResult<ast::Expression> {
+    fn parse_expression(query: &str) -> ParserResult<Expression> {
         let tokens = lexer::lex(query).unwrap();
         let mut parser = Parser::new(tokens);
         parser.parse_expression()
@@ -955,7 +915,7 @@ mod tests {
         let true_ast = parse_expression("true").unwrap();
         assert_eq!(
             true_ast,
-            ast::Expression::Atom(Atom::BuiltInVal(BuiltInVal::True))
+            Expression::Atom(Atom::BuiltInVal(BuiltInVal::True))
         );
     }
 
@@ -964,7 +924,7 @@ mod tests {
         let false_ast = parse_expression("false").unwrap();
         assert_eq!(
             false_ast,
-            ast::Expression::Atom(Atom::BuiltInVal(BuiltInVal::False))
+            Expression::Atom(Atom::BuiltInVal(BuiltInVal::False))
         );
     }
     #[test]
@@ -972,19 +932,19 @@ mod tests {
         let null_ast = parse_expression("null").unwrap();
         assert_eq!(
             null_ast,
-            ast::Expression::Atom(Atom::BuiltInVal(BuiltInVal::Null))
+            Expression::Atom(Atom::BuiltInVal(BuiltInVal::Null))
         );
     }
     #[test]
     fn test_parse_expression_int() {
         let int_ast = parse_expression("1").unwrap();
-        assert_eq!(int_ast, ast::Expression::Atom(Atom::Int(1)));
+        assert_eq!(int_ast, Expression::Atom(Atom::Int(1)));
     }
 
     #[test]
     fn test_parse_expression_float() {
         let float_ast = parse_expression("1.23").unwrap();
-        assert_eq!(float_ast, ast::Expression::Atom(Atom::Float(1.23)));
+        assert_eq!(float_ast, Expression::Atom(Atom::Float(1.23)));
     }
 
     #[test]
@@ -992,7 +952,7 @@ mod tests {
         let literal_ast = parse_expression("'hello \n world'").unwrap();
         assert_eq!(
             literal_ast,
-            ast::Expression::Atom(Atom::Literal("hello \n world".to_string()))
+            Expression::Atom(Atom::Literal("hello \n world".to_string()))
         );
     }
 
@@ -1001,7 +961,7 @@ mod tests {
         let field_expr_ast = parse_expression("schema.table.col").unwrap();
         assert_eq!(
             field_expr_ast,
-            ast::Expression::Atom(Atom::FieldExpr {
+            Expression::Atom(Atom::FieldExpr {
                 schema_name: Some("schema".to_string()),
                 table_name: Some("table".to_string()),
                 col_name: "col".to_string()
@@ -1023,7 +983,7 @@ mod tests {
         );
         assert_eq!(
             agg_expr_ast,
-            ast::Expression::Atom(Atom::Agg {
+            Expression::Atom(Atom::Agg {
                 func: AggFunction::Max,
                 val: Box::new(expected_agg_expr)
             })
@@ -1036,9 +996,9 @@ mod tests {
 
         assert_eq!(
             negation_ast,
-            ast::Expression::UnaryOp(
+            Expression::UnaryOp(
                 UnaryOperator::Arithmetic(UnaryArithmeticOperator::Negative),
-                Box::new(ast::Expression::Atom(Atom::Int(3))),
+                Box::new(Expression::Atom(Atom::Int(3))),
             )
         );
 
@@ -1046,9 +1006,9 @@ mod tests {
 
         assert_eq!(
             positive_ast,
-            ast::Expression::UnaryOp(
+            Expression::UnaryOp(
                 UnaryOperator::Arithmetic(UnaryArithmeticOperator::Positive),
-                Box::new(ast::Expression::Atom(Atom::Int(3))),
+                Box::new(Expression::Atom(Atom::Int(3))),
             )
         );
     }
@@ -1058,69 +1018,69 @@ mod tests {
         let addition_op_ast = parse_expression("5 + 7").unwrap();
         assert_eq!(
             addition_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Arithmetic(BinaryArithmeticOperator::Addition),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
 
         let subtraction_op_ast = parse_expression("5 - 7").unwrap();
         assert_eq!(
             subtraction_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Arithmetic(BinaryArithmeticOperator::Subtraction),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
 
         let multiplication_op_ast = parse_expression("5 * 7").unwrap();
         assert_eq!(
             multiplication_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Arithmetic(BinaryArithmeticOperator::Multiplication),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
 
         let division_op_ast = parse_expression("5 / 7").unwrap();
         assert_eq!(
             division_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Arithmetic(BinaryArithmeticOperator::Division),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
 
         let remainder_op_ast = parse_expression("5 % 7").unwrap();
         assert_eq!(
             remainder_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Arithmetic(BinaryArithmeticOperator::Mod),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
 
         let exponentiation_op_ast = parse_expression("5 ^ 7").unwrap();
         assert_eq!(
             exponentiation_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Arithmetic(BinaryArithmeticOperator::Exponentiation),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
         let addition_op_ast = parse_expression("5 + 7").unwrap();
         assert_eq!(
             addition_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Arithmetic(BinaryArithmeticOperator::Addition),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
     }
@@ -1130,60 +1090,60 @@ mod tests {
         let gte_op_ast = parse_expression("5 >= 7").unwrap();
         assert_eq!(
             gte_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Comparision(BinaryComparisonOperator::GreaterThanOrEqual),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
 
         let gt_op_ast = parse_expression("5 > 7").unwrap();
         assert_eq!(
             gt_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Comparision(BinaryComparisonOperator::GreaterThan),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
 
         let lte_op_ast = parse_expression("5 <= 7").unwrap();
         assert_eq!(
             lte_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Comparision(BinaryComparisonOperator::LesserThanOrEqual),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
 
         let lt_op_ast = parse_expression("5 < 7").unwrap();
         assert_eq!(
             lt_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Comparision(BinaryComparisonOperator::LesserThan),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
 
         let equal_op_ast = parse_expression("5 = 7").unwrap();
         assert_eq!(
             equal_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Comparision(BinaryComparisonOperator::Equal),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
 
         let not_equal_op_ast = parse_expression("5 != 7").unwrap();
         assert_eq!(
             not_equal_op_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Comparision(BinaryComparisonOperator::NotEqual),
-                Box::new(ast::Expression::Atom(Atom::Int(5))),
-                Box::new(ast::Expression::Atom(Atom::Int(7))),
+                Box::new(Expression::Atom(Atom::Int(5))),
+                Box::new(Expression::Atom(Atom::Int(7))),
             )
         );
     }
@@ -1193,9 +1153,9 @@ mod tests {
         let not_ast = parse_expression("NOT is_active").unwrap();
         assert_eq!(
             not_ast,
-            ast::Expression::UnaryOp(
+            Expression::UnaryOp(
                 UnaryOperator::Logical(UnaryLogicalOperator::Not),
-                Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                Box::new(Expression::Atom(Atom::FieldExpr {
                     schema_name: None,
                     table_name: None,
                     col_name: "is_active".to_string(),
@@ -1209,9 +1169,9 @@ mod tests {
         let is_not_null_ast = parse_expression("a is not null").unwrap();
         assert_eq!(
             is_not_null_ast,
-            ast::Expression::IsOp {
+            Expression::IsOp {
                 negated: true,
-                expr: Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                expr: Box::new(Expression::Atom(Atom::FieldExpr {
                     schema_name: None,
                     table_name: None,
                     col_name: "a".to_string(),
@@ -1223,9 +1183,9 @@ mod tests {
         let is_true_ast = parse_expression("a is True").unwrap();
         assert_eq!(
             is_true_ast,
-            ast::Expression::IsOp {
+            Expression::IsOp {
                 negated: false,
-                expr: Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                expr: Box::new(Expression::Atom(Atom::FieldExpr {
                     schema_name: None,
                     table_name: None,
                     col_name: "a".to_string(),
@@ -1237,9 +1197,9 @@ mod tests {
         let is_false_ast = parse_expression("a is False").unwrap();
         assert_eq!(
             is_false_ast,
-            ast::Expression::IsOp {
+            Expression::IsOp {
                 negated: false,
-                expr: Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                expr: Box::new(Expression::Atom(Atom::FieldExpr {
                     schema_name: None,
                     table_name: None,
                     col_name: "a".to_string(),
@@ -1254,30 +1214,30 @@ mod tests {
         let like_ast = parse_expression("b like '%hello%'").unwrap();
         assert_eq!(
             like_ast,
-            ast::Expression::LikeOp {
+            Expression::LikeOp {
                 negated: false,
                 ignore_case: false,
-                expr: Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                expr: Box::new(Expression::Atom(Atom::FieldExpr {
                     schema_name: None,
                     table_name: None,
                     col_name: "b".to_string(),
                 })),
-                like_expr: Box::new(ast::Expression::Atom(Atom::Literal("%hello%".to_string()))),
+                like_expr: Box::new(Expression::Atom(Atom::Literal("%hello%".to_string()))),
             }
         );
 
         let not_ilike_ast = parse_expression("c not ilike '%Lol%'").unwrap();
         assert_eq!(
             not_ilike_ast,
-            ast::Expression::LikeOp {
+            Expression::LikeOp {
                 negated: true,
                 ignore_case: true,
-                expr: Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                expr: Box::new(Expression::Atom(Atom::FieldExpr {
                     schema_name: None,
                     table_name: None,
                     col_name: "c".to_string(),
                 })),
-                like_expr: Box::new(ast::Expression::Atom(Atom::Literal("%Lol%".to_string()))),
+                like_expr: Box::new(Expression::Atom(Atom::Literal("%Lol%".to_string()))),
             }
         );
     }
@@ -1287,17 +1247,17 @@ mod tests {
         let not_in_expr_list_ast = parse_expression("a not in (1, 2, 3)").unwrap();
         assert_eq!(
             not_in_expr_list_ast,
-            ast::Expression::InOp {
+            Expression::InOp {
                 negated: true,
-                expr: Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                expr: Box::new(Expression::Atom(Atom::FieldExpr {
                     schema_name: None,
                     table_name: None,
                     col_name: "a".to_string(),
                 })),
                 in_val: InVal::ExprList(vec![
-                    ast::Expression::Atom(Atom::Int(1)),
-                    ast::Expression::Atom(Atom::Int(2)),
-                    ast::Expression::Atom(Atom::Int(3)),
+                    Expression::Atom(Atom::Int(1)),
+                    Expression::Atom(Atom::Int(2)),
+                    Expression::Atom(Atom::Int(3)),
                 ],)
             }
         );
@@ -1305,10 +1265,10 @@ mod tests {
         // let in_subquery = parse_expression("c in (select * from table)").unwrap();
         // assert_eq!(
         //     in_subquery,
-        //     ast::Expression::InOp {
+        //     Expression::InOp {
         //         negated: false,
         //
-        //         expr: Box::new(ast::Expression::Atom(Atom::FieldExpr {
+        //         expr: Box::new(Expression::Atom(Atom::FieldExpr {
         //             schema_name: None,
         //             table_name: None,
         //             col_name: "c".to_string(),
@@ -1340,28 +1300,28 @@ mod tests {
         let or_ast = parse_expression("true or false or true").unwrap();
         assert_eq!(
             or_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Logic(BinaryLogicalOperator::Or),
-                Box::new(ast::Expression::BinaryOp(
+                Box::new(Expression::BinaryOp(
                     BinaryOperator::Logic(BinaryLogicalOperator::Or),
-                    Box::new(ast::Expression::Atom(Atom::BuiltInVal(BuiltInVal::True))),
-                    Box::new(ast::Expression::Atom(Atom::BuiltInVal(BuiltInVal::False))),
+                    Box::new(Expression::Atom(Atom::BuiltInVal(BuiltInVal::True))),
+                    Box::new(Expression::Atom(Atom::BuiltInVal(BuiltInVal::False))),
                 )),
-                Box::new(ast::Expression::Atom(Atom::BuiltInVal(BuiltInVal::True)))
+                Box::new(Expression::Atom(Atom::BuiltInVal(BuiltInVal::True)))
             )
         );
 
         let and_ast = parse_expression("true and false and true").unwrap();
         assert_eq!(
             and_ast,
-            ast::Expression::BinaryOp(
+            Expression::BinaryOp(
                 BinaryOperator::Logic(BinaryLogicalOperator::And),
-                Box::new(ast::Expression::BinaryOp(
+                Box::new(Expression::BinaryOp(
                     BinaryOperator::Logic(BinaryLogicalOperator::And),
-                    Box::new(ast::Expression::Atom(Atom::BuiltInVal(BuiltInVal::True))),
-                    Box::new(ast::Expression::Atom(Atom::BuiltInVal(BuiltInVal::False))),
+                    Box::new(Expression::Atom(Atom::BuiltInVal(BuiltInVal::True))),
+                    Box::new(Expression::Atom(Atom::BuiltInVal(BuiltInVal::False))),
                 )),
-                Box::new(ast::Expression::Atom(Atom::BuiltInVal(BuiltInVal::True)))
+                Box::new(Expression::Atom(Atom::BuiltInVal(BuiltInVal::True)))
             )
         );
     }
@@ -1387,7 +1347,7 @@ mod tests {
         assert_eq!(offset_ast, Some(20));
     }
 
-    fn parse_table_clause(query: &str) -> ParserResult<Option<ast::FromClause>> {
+    fn parse_table_clause(query: &str) -> ParserResult<Option<FromClause>> {
         let tokens = lexer::lex(query).unwrap();
         let mut parser = Parser::new(tokens);
         parser.parse_table()
@@ -1406,7 +1366,7 @@ mod tests {
 
         assert_eq!(
             table_ast,
-            Some(ast::FromClause {
+            Some(FromClause {
                 primary_table: Table::TableName {
                     schema_name: None,
                     table_name: "a".to_string(),
@@ -1420,14 +1380,14 @@ mod tests {
                             table_name: "b".to_string(),
                             alias: Some("table_b".to_string())
                         },
-                        condition: Some(ast::Expression::BinaryOp(
+                        condition: Some(Expression::BinaryOp(
                             BinaryOperator::Comparision(BinaryComparisonOperator::Equal),
-                            Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                            Box::new(Expression::Atom(Atom::FieldExpr {
                                 schema_name: None,
                                 table_name: Some("a".to_string()),
                                 col_name: "id".to_string(),
                             })),
-                            Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                            Box::new(Expression::Atom(Atom::FieldExpr {
                                 schema_name: None,
                                 table_name: Some("table_b".to_string()),
                                 col_name: "id".to_string(),
@@ -1450,29 +1410,29 @@ mod tests {
                             table_name: "d".to_string(),
                             alias: None
                         },
-                        condition: Some(ast::Expression::BinaryOp(
+                        condition: Some(Expression::BinaryOp(
                             BinaryOperator::Logic(BinaryLogicalOperator::And),
-                            Box::new(ast::Expression::BinaryOp(
+                            Box::new(Expression::BinaryOp(
                                 BinaryOperator::Comparision(BinaryComparisonOperator::Equal),
-                                Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                                Box::new(Expression::Atom(Atom::FieldExpr {
                                     schema_name: None,
                                     table_name: Some("d".to_string()),
                                     col_name: "id".to_string(),
                                 })),
-                                Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                                Box::new(Expression::Atom(Atom::FieldExpr {
                                     schema_name: None,
                                     table_name: Some("c".to_string()),
                                     col_name: "id".to_string(),
                                 }))
                             )),
-                            Box::new(ast::Expression::BinaryOp(
+                            Box::new(Expression::BinaryOp(
                                 BinaryOperator::Comparision(BinaryComparisonOperator::Equal),
-                                Box::new(ast::Expression::Atom(Atom::FieldExpr {
+                                Box::new(Expression::Atom(Atom::FieldExpr {
                                     schema_name: None,
                                     table_name: Some("d".to_string()),
                                     col_name: "sid".to_string(),
                                 })),
-                                Box::new(ast::Expression::Atom(Atom::Int(5)))
+                                Box::new(Expression::Atom(Atom::Int(5)))
                             )),
                         ))
                     },
@@ -1500,10 +1460,10 @@ mod tests {
         let where_ast = parse_where_clause("where 1=1").unwrap();
         assert_eq!(
             where_ast,
-            Some(ast::Expression::BinaryOp(
+            Some(Expression::BinaryOp(
                 BinaryOperator::Comparision(BinaryComparisonOperator::Equal),
-                Box::new(ast::Expression::Atom(Atom::Int(1))),
-                Box::new(ast::Expression::Atom(Atom::Int(1))),
+                Box::new(Expression::Atom(Atom::Int(1))),
+                Box::new(Expression::Atom(Atom::Int(1))),
             ))
         );
 
@@ -1514,7 +1474,7 @@ mod tests {
     fn parse_group_by_clause(query: &str) -> ParserResult<Vec<Expression>> {
         let tokens = lexer::lex(query).unwrap();
         let mut parser = Parser::new(tokens);
-        parser.parse_group_clause()
+        parser.parse_group_by_clause()
     }
 
     #[test]
@@ -1523,12 +1483,12 @@ mod tests {
         assert_eq!(
             multi_group_by_ast,
             vec![
-                ast::Expression::Atom(Atom::FieldExpr {
+                Expression::Atom(Atom::FieldExpr {
                     schema_name: None,
                     table_name: None,
                     col_name: "a".to_string()
                 }),
-                ast::Expression::Atom(Atom::FieldExpr {
+                Expression::Atom(Atom::FieldExpr {
                     schema_name: None,
                     table_name: Some("table".to_string()),
                     col_name: "b".to_string()
@@ -1539,7 +1499,7 @@ mod tests {
         let group_by_ast = parse_group_by_clause("group by c").unwrap();
         assert_eq!(
             group_by_ast,
-            vec![ast::Expression::Atom(Atom::FieldExpr {
+            vec![Expression::Atom(Atom::FieldExpr {
                 schema_name: None,
                 table_name: None,
                 col_name: "c".to_string()
@@ -1561,10 +1521,10 @@ mod tests {
         let having_ast = parse_having_clause("having 1=1").unwrap();
         assert_eq!(
             having_ast,
-            Some(ast::Expression::BinaryOp(
+            Some(Expression::BinaryOp(
                 BinaryOperator::Comparision(BinaryComparisonOperator::Equal),
-                Box::new(ast::Expression::Atom(Atom::Int(1))),
-                Box::new(ast::Expression::Atom(Atom::Int(1))),
+                Box::new(Expression::Atom(Atom::Int(1))),
+                Box::new(Expression::Atom(Atom::Int(1))),
             ))
         );
 
@@ -1584,21 +1544,21 @@ mod tests {
         assert_eq!(
             multi_order_ast,
             vec![
-                ast::SortItem {
-                    expr: ast::Expression::Atom(Atom::FieldExpr {
+                SortItem {
+                    expr: Expression::Atom(Atom::FieldExpr {
                         schema_name: None,
                         table_name: None,
                         col_name: "a".to_string()
                     }),
-                    direction: ast::SortDirection::Ascending
+                    direction: SortDirection::Ascending
                 },
-                ast::SortItem {
-                    expr: ast::Expression::Atom(Atom::FieldExpr {
+                SortItem {
+                    expr: Expression::Atom(Atom::FieldExpr {
                         schema_name: None,
                         table_name: None,
                         col_name: "b".to_string()
                     }),
-                    direction: ast::SortDirection::Descending
+                    direction: SortDirection::Descending
                 }
             ]
         );
@@ -1606,13 +1566,13 @@ mod tests {
         let order_ast = parse_order_by_clause("order by a").unwrap();
         assert_eq!(
             order_ast,
-            vec![ast::SortItem {
-                expr: ast::Expression::Atom(Atom::FieldExpr {
+            vec![SortItem {
+                expr: Expression::Atom(Atom::FieldExpr {
                     schema_name: None,
                     table_name: None,
                     col_name: "a".to_string()
                 }),
-                direction: ast::SortDirection::Ascending
+                direction: SortDirection::Ascending
             },]
         );
 

@@ -177,6 +177,8 @@ pub enum Atom {
     Int(i64),
     Float(f64),
 
+    Wildcard,
+
     BuiltInVal(BuiltInVal),
     Agg {
         func: AggFunction,

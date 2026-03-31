@@ -762,7 +762,12 @@ impl Parser {
                 self.next_token();
 
                 self.expect_token(TokenKind::LeftParen, "left parenthesis")?;
-                let expr = self.parse_expression()?;
+                let expr = if self.is_token(TokenKind::Asterisk) {
+                    self.next_token();
+                    Expression::Atom(Atom::Wildcard)
+                } else {
+                    self.parse_expression()?
+                };
 
                 self.expect_token(TokenKind::RightParen, "right parenthesis")?;
 

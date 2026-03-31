@@ -94,7 +94,7 @@ field_expr = identifier , { "." , identifier } ;
 literal = integer | number | string | "TRUE" | "FALSE" | "NULL" ;
 
 
-aggregate_expr = aggregate_name , "(" expression ")" ;
+aggregate_expr = aggregate_name , "(" , ( "*" | expression ) , ")" ;
 
 aggregate_name = "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" ;
 
